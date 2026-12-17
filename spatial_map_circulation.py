@@ -7,7 +7,10 @@ Fields
 ------
   sfc_wind  : shading = U10 (mean 10 m wind speed)
               vectors = lowest-model-level wind (U, V at the bottom level,
-                        equivalent to UBOT/VBOT, ~60 m)
+                        equivalent to UBOT/VBOT)
+              bias row vs ERA5 uses the speed of the mean vector wind for
+              both model (lowest level) and ERA5 (uas/vas, 10 m), since
+              ERA5 has no mean-speed field
   sfc_stress: shading = |tau| (magnitude of the climatological stress vector)
               vectors = (TAUX, TAUY), oriented as stress ON the surface
                         (positive in the direction of the wind, ERA5/CMIP
@@ -129,11 +132,16 @@ OMEGA_ASCENT_CONTOUR = -25.0
 QUIVER_STRIDE = 8           # grid points between vectors (1 deg grid)
 STIPPLE_STRIDE = 3          # grid points between stipple dots
 
-# Map-figure geometry (inches). Row height is derived from the panel width.
-FIG_WIDTH = 16.0
-CBAR_WIDTH = 1.3            # space reserved for the per-row colorbars
-ROW_EXTRA = 0.35            # per-row allowance for panel titles
-SUPTITLE_HEIGHT = 0.6
+# Map-figure geometry (inches). Panel height follows from the Robinson
+# aspect ratio, so COL_GAP / ROW_GAP are the only inter-panel white space.
+PANEL_W = 5.0               # width of one map panel
+COL_GAP = 0.05              # horizontal gap between panels
+ROW_GAP = 0.02              # vertical gap between a row and the next row's titles
+TITLE_H = 0.26              # space above each panel for its title
+SUPTITLE_H = 0.55           # space for the figure title
+CBAR_GAP = 0.12             # gap between last panel column and colorbar
+CBAR_W = 0.14               # colorbar width
+CBAR_LABEL_W = 0.9          # room for colorbar tick labels + label
 
 OUT_DIR = Path("plots/circulation")
 CACHE_DIR = Path(os.environ.get("SCRATCH", ".")) / "xle_circulation_cache"
@@ -151,6 +159,11 @@ MAP_FIGS = {
         cmap="viridis",
         symmetric=False,
         annotate_mean=True,
+        # ERA5 has no mean 10 m speed, so compare speed of the mean vector
+        # for both model and obs (mean speed >= |mean vector|; mixing them
+        # would give a spurious positive bias).
+        bias_shade="vector_speed",
+        bias_note=r"$|\overline{\mathbf{v}}|$: model lowest level vs ERA5 10 m",
     ),
     "sfc_stress": dict(
         title=r"Surface wind stress  (shading: $|\tau|$; vectors: $\tau$)",
@@ -508,11 +521,9 @@ def load_era5(season: str, lat: np.ndarray, lon: np.ndarray, obs_dir: Path) -> d
                 print("  ERA5: no uas/vas; using 1000 hPa ua/va for vectors")
         out["ubot"], out["vbot"] = ubot, vbot
 
-        # No fallback to |mean wind|: that underestimates the mean speed and
-        # would produce a spurious positive model bias.
+        # Mean 10 m speed (usually absent from the E3SM Diags ERA5 climo;
+        # the sfc_wind bias row then uses mean-vector speed from uas/vas).
         u10, _ = get("u10")
-        if u10 is None:
-            print("  ERA5: no 10 m wind-speed variable; sfc_wind bias row omitted")
         out["u10"] = u10
 
         taux, _ = get("taux")
@@ -534,7 +545,7 @@ def load_era5(season: str, lat: np.ndarray, lon: np.ndarray, obs_dir: Path) -> d
                 om = om * PA_S_TO_HPA_DAY
         out["omega500"] = om
 
-    missing = [k for k in ["u10", "ubot", "taux", "omega500"] if out.get(k) is None]
+    missing = [k for k in ["ubot", "taux", "omega500"] if out.get(k) is None]
     if missing:
         print(f"  ERA5: missing {missing}; those ERA5 panels will be blank")
     return out
@@ -633,12 +644,19 @@ def plot_map_figure(fig_key, season, ens_data, era5, sig, lat, lon, out_file, dp
     vmeans = ({e: (ens_data[e][vec[0]].mean(0), ens_data[e][vec[1]].mean(0))
                for e in ens_order} if vec else {})
 
-    obs = era5.get(sv) if era5 else None
     obs_vec = (era5.get(vec[0]), era5.get(vec[1])) if (era5 and vec) else (None, None)
-    have_obs = obs is not None
     have_obs_vec = obs_vec[0] is not None and obs_vec[1] is not None
 
-    bias = {e: means[e] - obs for e in ens_order} if have_obs else {}
+    # Quantity shaded in the bias row (usually the same as the top row).
+    if spec.get("bias_shade") == "vector_speed":
+        obs = np.hypot(*obs_vec) if have_obs_vec else None
+        model_b = {e: np.hypot(*vmeans[e]) for e in ens_order}
+    else:
+        obs = era5.get(sv) if era5 else None
+        model_b = means
+    have_obs = obs is not None
+
+    bias = {e: model_b[e] - obs for e in ens_order} if have_obs else {}
     vbias = ({e: (vmeans[e][0] - obs_vec[0], vmeans[e][1] - obs_vec[1]) for e in ens_order}
              if (vec and have_obs_vec) else {})
 
@@ -667,24 +685,30 @@ def plot_map_figure(fig_key, season, ens_data, era5, sig, lat, lon, out_file, dp
         dscale, dref = _vec_scale([v[0] for v in vdiffs.values()],
                                   [v[1] for v in vdiffs.values()])
 
-    # ── Figure ──
+    # ── Figure: explicit layout (inches) ──
+    # Panels are sized to the exact Robinson aspect ratio, so the only white
+    # space is COL_GAP / ROW_GAP (tune those to taste).
     nrows = 3 if have_obs else 2
-    # Robinson maps are ~2:1, so size rows from the panel width to avoid
-    # constrained_layout padding the leftover height with white space.
-    panel_w = (FIG_WIDTH - CBAR_WIDTH) / 3.0
-    row_h = panel_w / 2.0 + ROW_EXTRA
-    fig = plt.figure(figsize=(FIG_WIDTH, row_h * nrows + SUPTITLE_HEIGHT),
-                     layout="constrained")
-    fig.get_layout_engine().set(w_pad=0.02, h_pad=0.02, wspace=0.0, hspace=0.0)
-    gs = fig.add_gridspec(nrows, 6)
+    aspect = (PROJ.x_limits[1] - PROJ.x_limits[0]) / (PROJ.y_limits[1] - PROJ.y_limits[0])
+    pw, ph = PANEL_W, PANEL_W / aspect
+    grid_w = 3 * pw + 2 * COL_GAP
+    fig_w = grid_w + CBAR_GAP + CBAR_W + CBAR_LABEL_W
+    fig_h = SUPTITLE_H + nrows * (TITLE_H + ph) + (nrows - 1) * ROW_GAP
+    fig = plt.figure(figsize=(fig_w, fig_h))
     row_axes = []
 
-    def add_row(r, slots):
-        axs = [fig.add_subplot(gs[r, c0:c1], projection=PROJ) for c0, c1 in slots]
-        row_axes.append(axs)
+    def add_row(r, ncols):
+        y0 = fig_h - SUPTITLE_H - (r + 1) * (TITLE_H + ph) - r * ROW_GAP
+        x_off = (grid_w - (ncols * pw + (ncols - 1) * COL_GAP)) / 2.0
+        axs = []
+        for c in range(ncols):
+            x0 = x_off + c * (pw + COL_GAP)
+            axs.append(fig.add_axes([x0 / fig_w, y0 / fig_h, pw / fig_w, ph / fig_h],
+                                    projection=PROJ))
+        row_axes.append((axs, y0))
         return axs
 
-    three = [(0, 2), (2, 4), (4, 6)]
+    three = 3
 
     # Row 0: ensemble-mean fields
     im_f = None
@@ -718,7 +742,7 @@ def plot_map_figure(fig_key, season, ens_data, era5, sig, lat, lon, out_file, dp
 
     # Last row: ECS variants minus Default (centered)
     im_d = None
-    for ax, e in zip(add_row(nrows - 1, [(1, 3), (3, 5)]), ("lowECS", "highECS")):
+    for ax, e in zip(add_row(nrows - 1, 2), ("lowECS", "highECS")):
         _setup_ax(ax, f"{DISPLAY_NAMES[e]} $-$ Default")
         if e not in diffs:
             _blank(ax, "not loaded")
@@ -735,17 +759,24 @@ def plot_map_figure(fig_key, season, ens_data, era5, sig, lat, lon, out_file, dp
         _annot(ax, f"RMS = {weighted_rms(diffs[e], lat):.3g}")
 
     # ── Colorbars (one per row, to the right) ──
-    def cbar(im, axs, label, extend):
+    def cbar(im, row, label, extend):
         if im is None:
             return
-        cb = fig.colorbar(im, ax=axs, orientation="vertical", shrink=0.9,
-                          aspect=12, pad=0.005, fraction=0.03, extend=extend)
-        cb.set_label(label)
+        _, y0 = row
+        h = 0.85 * ph
+        cax = fig.add_axes([(grid_w + CBAR_GAP) / fig_w, (y0 + (ph - h) / 2) / fig_h,
+                            CBAR_W / fig_w, h / fig_h])
+        cb = fig.colorbar(im, cax=cax, orientation="vertical", extend=extend)
+        cb.set_label(label, fontsize=10)
+        cb.ax.tick_params(labelsize=9)
 
     units = spec["units"]
     cbar(im_f, row_axes[0], units, "both" if spec["symmetric"] else "max")
     if have_obs:
-        cbar(im_b, row_axes[1], f"model $-$ ERA5 ({units})", "both")
+        blab = f"model $-$ ERA5 ({units})"
+        if spec.get("bias_note"):
+            blab += "\n" + spec["bias_note"]
+        cbar(im_b, row_axes[1], blab, "both")
     dlab = f"ECS variant $-$ Default ({units})"
     if fig_key == "omega500" and OMEGA_ASCENT_CONTOUR is not None:
         dlab += f"\ncontour: Default $\\omega_{{500}}$ = {OMEGA_ASCENT_CONTOUR:g}"
@@ -754,7 +785,7 @@ def plot_map_figure(fig_key, season, ens_data, era5, sig, lat, lon, out_file, dp
     obs_note = "" if have_obs else "   (ERA5 not available: bias row omitted)"
     fig.suptitle(f"{spec['title']} \u2014 {season}, {PERIOD_LABEL.replace('_', '-')}"
                  f"\nstippling (bottom row): {sig.get('_label', '')}{obs_note}",
-                 fontsize=13)
+                 fontsize=13, x=(grid_w / 2) / fig_w, y=1.0 - 0.05 / fig_h, va="top")
     out_file.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_file, dpi=dpi, bbox_inches="tight")
     plt.close(fig)
