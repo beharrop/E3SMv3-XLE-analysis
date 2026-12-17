@@ -153,6 +153,9 @@ OUT_DIR = Path("plots/circulation")
 CACHE_DIR = Path(os.environ.get("SCRATCH", ".")) / "xle_circulation_cache"
 
 # Variables written to the per-member cache.
+# Width of the member-spread band on the zonal-mean top row (in sigma).
+SPREAD_NSIGMA = 2.0
+
 # Upper/lower-tropospheric wind levels (hPa). 850 = low-level flow
 # (trades, monsoons, low-level jets); 200 = subtropical/upper-level jets.
 WIND_LEVELS = [850, 200]
@@ -836,7 +839,7 @@ def plot_map_figure(fig_key, season, ens_data, era5, sig, lat, lon, out_file, dp
 
 
 def plot_zonal_figure(season, ens_data, era5, lat, out_file, dpi):
-    """2x4: zonal means (top) and differences from Default with 95% CI (bottom)."""
+    """2x4: ensemble-mean zonal means (top) and differences from Default with 95% CI (bottom)."""
     panels = [
         ("ubot", "Lowest-level zonal wind", "m s$^{-1}$", "ubot"),
         ("taux", r"Zonal surface stress $\tau_x$", "N m$^{-2}$", "taux"),
@@ -851,10 +854,15 @@ def plot_zonal_figure(season, ens_data, era5, lat, out_file, dpi):
         zm = {e: np.nanmean(d[var], axis=-1) for e, d in ens_data.items()}   # (member, lat)
 
         for e, z in zm.items():
-            mu, sd = z.mean(0), z.std(0, ddof=1) if z.shape[0] > 1 else np.zeros(z.shape[1])
-            ax.plot(lat, mu, color=ENS_COLORS[e], lw=1.6,
+            # Member spread of the 30-yr climatology (internal variability).
+            # It is small relative to the zonal-mean structure, so the band is
+            # drawn at +/- SPREAD_NSIGMA sigma with a thin line on top.
+            mu = z.mean(0)
+            sd = z.std(0, ddof=1) if z.shape[0] > 1 else np.zeros(z.shape[1])
+            ax.fill_between(lat, mu - SPREAD_NSIGMA * sd, mu + SPREAD_NSIGMA * sd,
+                            color=ENS_COLORS[e], alpha=0.35, lw=0)
+            ax.plot(lat, mu, color=ENS_COLORS[e], lw=1.0,
                     label=f"{DISPLAY_NAMES[e]} (n={z.shape[0]})")
-            ax.fill_between(lat, mu - sd, mu + sd, color=ENS_COLORS[e], alpha=0.2, lw=0)
 
             if e != "default" and "default" in zm:
                 zd = zm["default"]
@@ -885,7 +893,8 @@ def plot_zonal_figure(season, ens_data, era5, lat, out_file, dpi):
             axd.legend(fontsize=9)
 
     fig.suptitle(f"Zonal-mean circulation \u2014 {season}, {PERIOD_LABEL.replace('_', '-')}"
-                 "\nshading: \u00b11\u03c3 across members (top); 95% CI of difference (bottom)",
+                 f"\nshading: top, \u00b1{SPREAD_NSIGMA:g}\u03c3 member spread; "
+                 "bottom, 95% CI of the ensemble-mean difference (Welch)",
                  fontsize=13)
     out_file.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_file, dpi=dpi, bbox_inches="tight")
