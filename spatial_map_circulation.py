@@ -36,11 +36,13 @@ Outputs (default plots/circulation/)
   {field}_{SEASON}_ensmean_maps_1985_2014.png    (3 fields x seasons)
   zonalmean_circulation_{SEASON}_1985_2014.png
 
-Map layout (3 rows x 2 columns):
+Map layout:
 
-  ERA5                | Default
-  Low-ECS             | High-ECS
-  Low-ECS - Default   | High-ECS - Default   (stippled where significant)
+  Default            | Low-ECS            | High-ECS            (ensemble means)
+  Default - ERA5     | Low-ECS - ERA5     | High-ECS - ERA5     (bias)
+           Low-ECS - Default   | High-ECS - Default             (stippled where significant)
+
+Each row has its own colorbar. If ERA5 lacks a field, the bias row is omitted.
 
 Significance: two-sided Welch t-test across members at each grid point
 (default p < 0.05; --stipple-method fdr applies the Wilks (2016) false
@@ -500,10 +502,11 @@ def load_era5(season: str, lat: np.ndarray, lon: np.ndarray, obs_dir: Path) -> d
                 print("  ERA5: no uas/vas; using 1000 hPa ua/va for vectors")
         out["ubot"], out["vbot"] = ubot, vbot
 
-        u10, n10 = get("u10")
-        if u10 is None and ubot is not None:
-            print("  ERA5: no wind-speed variable; using |(u, v)| of mean wind")
-            u10 = np.hypot(ubot, vbot)
+        # No fallback to |mean wind|: that underestimates the mean speed and
+        # would produce a spurious positive model bias.
+        u10, _ = get("u10")
+        if u10 is None:
+            print("  ERA5: no 10 m wind-speed variable; sfc_wind bias row omitted")
         out["u10"] = u10
 
         taux, _ = get("taux")
@@ -590,109 +593,154 @@ def _vec_scale(u_list, v_list, frac=0.03):
     return ref / frac, ref
 
 
+def _diff_style(arrays):
+    vmax = nice_number(np.percentile(np.abs(_finite_concat(arrays)), 99))
+    return white_centered_cmap(vmax)
+
+
+def _add_quiver(ax, lat, lon, uv, scale, ref):
+    if uv is None or uv[0] is None or uv[1] is None:
+        return
+    q = _quiver(ax, lat, lon, uv[0], uv[1], scale)
+    ax.quiverkey(q, 0.08, -0.06, ref, f"{ref:g}", labelpos="E",
+                 coordinates="axes", fontproperties={"size": 8})
+
+
 def plot_map_figure(fig_key, season, ens_data, era5, sig, lat, lon, out_file, dpi):
+    """
+    Layout (GridSpec with 6 columns so the bottom row can be centered):
+
+      row 0: Default | Low-ECS | High-ECS                 (fields)
+      row 1: Default-ERA5 | Low-ECS-ERA5 | High-ECS-ERA5  (bias; omitted if no ERA5)
+      row 2:      Low-ECS - Default | High-ECS - Default  (stippled)
+
+    Each row has its own colorbar.
+    """
     spec = MAP_FIGS[fig_key]
     sv = spec["shade"]
     vec = spec["vec"]
+    ens_order = [e for e in ENSEMBLES if e in ens_data]
 
-    means = {e: d[sv].mean(0) for e, d in ens_data.items()}
-    vmeans = ({e: (d[vec[0]].mean(0), d[vec[1]].mean(0)) for e, d in ens_data.items()}
-              if vec else {})
+    means = {e: ens_data[e][sv].mean(0) for e in ens_order}
+    vmeans = ({e: (ens_data[e][vec[0]].mean(0), ens_data[e][vec[1]].mean(0))
+               for e in ens_order} if vec else {})
+
     obs = era5.get(sv) if era5 else None
     obs_vec = (era5.get(vec[0]), era5.get(vec[1])) if (era5 and vec) else (None, None)
+    have_obs = obs is not None
+    have_obs_vec = obs_vec[0] is not None and obs_vec[1] is not None
+
+    bias = {e: means[e] - obs for e in ens_order} if have_obs else {}
+    vbias = ({e: (vmeans[e][0] - obs_vec[0], vmeans[e][1] - obs_vec[1]) for e in ens_order}
+             if (vec and have_obs_vec) else {})
 
     diffs = {e: means[e] - means["default"] for e in ("lowECS", "highECS") if e in means}
     vdiffs = ({e: (vmeans[e][0] - vmeans["default"][0], vmeans[e][1] - vmeans["default"][1])
                for e in diffs} if vec else {})
 
-    # Color limits
-    field_vals = _finite_concat(list(means.values()) + [obs])
+    # ── Color / vector scales ──
+    field_vals = _finite_concat(list(means.values()))
     if spec["symmetric"]:
         fmax = nice_number(np.percentile(np.abs(field_vals), 98))
         fnorm = mcolors.Normalize(-fmax, fmax)
-        fcmap = plt.get_cmap(spec["cmap"])
     else:
         fmax = nice_number(np.percentile(field_vals, 99))
         fnorm = mcolors.Normalize(0, fmax)
-        fcmap = plt.get_cmap(spec["cmap"])
-    diff_vals = _finite_concat(list(diffs.values()))
-    dmax = nice_number(np.percentile(np.abs(diff_vals), 99))
-    dcmap, dnorm = white_centered_cmap(dmax)
+    fcmap = plt.get_cmap(spec["cmap"])
+    bcmap, bnorm = _diff_style(list(bias.values())) if bias else (None, None)
+    dcmap, dnorm = _diff_style(list(diffs.values()))
 
     if vec:
-        fscale, fref = _vec_scale([v[0] for v in vmeans.values()] + [obs_vec[0]],
-                                  [v[1] for v in vmeans.values()] + [obs_vec[1]])
+        fscale, fref = _vec_scale([v[0] for v in vmeans.values()],
+                                  [v[1] for v in vmeans.values()])
+        if vbias:
+            bscale, bref = _vec_scale([v[0] for v in vbias.values()],
+                                      [v[1] for v in vbias.values()])
         dscale, dref = _vec_scale([v[0] for v in vdiffs.values()],
                                   [v[1] for v in vdiffs.values()])
 
-    fig, axes = plt.subplots(3, 2, figsize=(14, 12.5), subplot_kw={"projection": PROJ},
-                             layout="constrained")
+    # ── Figure ──
+    nrows = 3 if have_obs else 2
+    fig = plt.figure(figsize=(19, 4.3 * nrows + 0.8), layout="constrained")
+    gs = fig.add_gridspec(nrows, 6)
+    row_axes = []
 
-    # Row 1-2: fields
-    field_panels = [
-        (axes[0, 0], "era5"), (axes[0, 1], "default"),
-        (axes[1, 0], "lowECS"), (axes[1, 1], "highECS"),
-    ]
+    def add_row(r, slots):
+        axs = [fig.add_subplot(gs[r, c0:c1], projection=PROJ) for c0, c1 in slots]
+        row_axes.append(axs)
+        return axs
+
+    three = [(0, 2), (2, 4), (4, 6)]
+
+    # Row 0: ensemble-mean fields
     im_f = None
-    for ax, key in field_panels:
-        if key == "era5":
-            years = f" {era5['years']}" if era5 and era5.get("years") else ""
-            _setup_ax(ax, f"ERA5{years}")
-            if obs is None:
-                _blank(ax)
-                continue
-            data, uv = obs, obs_vec
-        else:
-            if key not in means:
-                _setup_ax(ax, DISPLAY_NAMES[key])
-                _blank(ax, "not loaded")
-                continue
-            n = ens_data[key]["u10"].shape[0]
-            _setup_ax(ax, f"{DISPLAY_NAMES[key]} ensemble mean (n={n})")
-            data = means[key]
-            uv = vmeans.get(key, (None, None))
-        im_f = _pcolor(ax, lat, lon, data, fcmap, fnorm)
-        if vec and uv[0] is not None:
-            q = _quiver(ax, lat, lon, uv[0], uv[1], fscale)
-            ax.quiverkey(q, 0.08, -0.06, fref, f"{fref:g}", labelpos="E",
-                         coordinates="axes", fontproperties={"size": 8})
-        if spec["annotate_mean"]:
-            _annot(ax, f"mean = {weighted_mean(data, lat):.3g}")
-
-    # Row 3: differences
-    im_d = None
-    for ax, key in [(axes[2, 0], "lowECS"), (axes[2, 1], "highECS")]:
-        _setup_ax(ax, f"{DISPLAY_NAMES[key]} $-$ Default")
-        if key not in diffs:
+    for ax, e in zip(add_row(0, three), ENSEMBLES):
+        if e not in means:
+            _setup_ax(ax, DISPLAY_NAMES[e])
             _blank(ax, "not loaded")
             continue
-        im_d = _pcolor(ax, lat, lon, diffs[key], dcmap, dnorm)
-        if key in sig:
-            _stipple(ax, lat, lon, sig[key])
+        n = ens_data[e]["u10"].shape[0]
+        _setup_ax(ax, f"{DISPLAY_NAMES[e]} ensemble mean (n={n})")
+        im_f = _pcolor(ax, lat, lon, means[e], fcmap, fnorm)
         if vec:
-            q = _quiver(ax, lat, lon, vdiffs[key][0], vdiffs[key][1], dscale)
-            ax.quiverkey(q, 0.08, -0.06, dref, f"{dref:g}", labelpos="E",
-                         coordinates="axes", fontproperties={"size": 8})
+            _add_quiver(ax, lat, lon, vmeans[e], fscale, fref)
+        if spec["annotate_mean"]:
+            _annot(ax, f"mean = {weighted_mean(means[e], lat):.3g}")
+
+    # Row 1: minus ERA5
+    im_b = None
+    if have_obs:
+        years = f" ({era5['years']})" if era5.get("years") else ""
+        for ax, e in zip(add_row(1, three), ENSEMBLES):
+            _setup_ax(ax, f"{DISPLAY_NAMES[e]} $-$ ERA5{years}")
+            if e not in bias:
+                _blank(ax, "not loaded")
+                continue
+            im_b = _pcolor(ax, lat, lon, bias[e], bcmap, bnorm)
+            if vec and vbias:
+                _add_quiver(ax, lat, lon, vbias[e], bscale, bref)
+            _annot(ax, f"bias = {weighted_mean(bias[e], lat):.3g}, "
+                       f"RMSE = {weighted_rms(bias[e], lat):.3g}")
+
+    # Last row: ECS variants minus Default (centered)
+    im_d = None
+    for ax, e in zip(add_row(nrows - 1, [(1, 3), (3, 5)]), ("lowECS", "highECS")):
+        _setup_ax(ax, f"{DISPLAY_NAMES[e]} $-$ Default")
+        if e not in diffs:
+            _blank(ax, "not loaded")
+            continue
+        im_d = _pcolor(ax, lat, lon, diffs[e], dcmap, dnorm)
+        if e in sig:
+            _stipple(ax, lat, lon, sig[e])
+        if vec:
+            _add_quiver(ax, lat, lon, vdiffs[e], dscale, dref)
         if fig_key == "omega500" and OMEGA_ASCENT_CONTOUR is not None:
             d, lon_c = add_cyclic_point(means["default"], coord=lon)
             ax.contour(lon_c, lat, d, levels=[OMEGA_ASCENT_CONTOUR], colors="0.25",
                        linewidths=0.6, transform=DATA_CRS)
-        _annot(ax, f"RMS = {weighted_rms(diffs[key], lat):.3g}")
+        _annot(ax, f"RMS = {weighted_rms(diffs[e], lat):.3g}")
 
-    if im_f is not None:
-        cb = fig.colorbar(im_f, ax=axes[:2, :].ravel().tolist(), orientation="horizontal",
-                          shrink=0.6, aspect=40, extend="both" if spec["symmetric"] else "max")
-        cb.set_label(spec["units"])
-    if im_d is not None:
-        cb = fig.colorbar(im_d, ax=axes[2, :].ravel().tolist(), orientation="horizontal",
-                          shrink=0.6, aspect=40, extend="both")
-        lab = f"difference ({spec['units']})"
-        if fig_key == "omega500" and OMEGA_ASCENT_CONTOUR is not None:
-            lab += f";  contour: Default $\\omega_{{500}}$ = {OMEGA_ASCENT_CONTOUR:g}"
-        cb.set_label(lab)
+    # ── Colorbars (one per row, to the right) ──
+    def cbar(im, axs, label, extend):
+        if im is None:
+            return
+        cb = fig.colorbar(im, ax=axs, orientation="vertical", shrink=0.85,
+                          aspect=18, pad=0.01, extend=extend)
+        cb.set_label(label)
 
+    units = spec["units"]
+    cbar(im_f, row_axes[0], units, "both" if spec["symmetric"] else "max")
+    if have_obs:
+        cbar(im_b, row_axes[1], f"model $-$ ERA5 ({units})", "both")
+    dlab = f"ECS variant $-$ Default ({units})"
+    if fig_key == "omega500" and OMEGA_ASCENT_CONTOUR is not None:
+        dlab += f"\ncontour: Default $\\omega_{{500}}$ = {OMEGA_ASCENT_CONTOUR:g}"
+    cbar(im_d, row_axes[-1], dlab, "both")
+
+    obs_note = "" if have_obs else "   (ERA5 not available: bias row omitted)"
     fig.suptitle(f"{spec['title']} \u2014 {season}, {PERIOD_LABEL.replace('_', '-')}"
-                 f"\nstippling: {sig.get('_label', '')}", fontsize=13)
+                 f"\nstippling (bottom row): {sig.get('_label', '')}{obs_note}",
+                 fontsize=13)
     out_file.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_file, dpi=dpi, bbox_inches="tight")
     plt.close(fig)
