@@ -12,6 +12,11 @@
 #
 # Optional overrides passed through to every job:
 #   SETS="lat_lon lat_lon_vector"  SEASONS="ANN JJA"  NUM_WORKERS=32
+# Optional Slurm overrides (default: values in run_ensmean_diags.slurm):
+#   QOS=debug  TIME=00:30:00
+#
+# Quick test:
+#   QOS=debug TIME=00:30:00 SETS=lat_lon SEASONS=ANN bash run_submit_all_ensmean_diags.sh
 # ----------------------------------------------------------------------
 
 set -euo pipefail
@@ -29,8 +34,10 @@ EXTRA="RUNNER_DIR=${SCRIPT_DIR}"
 submit() {
   local name="$1" exports="$2"
   local cmd=(sbatch -J "${name}"
-             -o "${LOG_DIR}/${name}.%j.out" -e "${LOG_DIR}/${name}.%j.err"
-             --export="ALL,${exports},${EXTRA}" "${SLURM_SCRIPT}")
+             -o "${LOG_DIR}/${name}.%j.out" -e "${LOG_DIR}/${name}.%j.err")
+  [[ -n "${QOS:-}" ]]  && cmd+=(-q "${QOS}")
+  [[ -n "${TIME:-}" ]] && cmd+=(-t "${TIME}")
+  cmd+=(--export="ALL,${exports},${EXTRA}" "${SLURM_SCRIPT}")
   echo "${cmd[*]}"
   if [[ -z "${DRY_RUN:-}" ]]; then
     "${cmd[@]}"

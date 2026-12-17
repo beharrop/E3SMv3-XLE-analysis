@@ -37,7 +37,11 @@ RUNNER_DIR="${RUNNER_DIR:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
 
 WWW_ROOT="/global/cfs/cdirs/e3sm/www/v3.XLE/ensemble_averages"
 
+# The e3sm-unified activate/deactivate hooks reference unset variables, so
+# disable nounset while sourcing (otherwise `set -u` kills the job here).
+set +u
 source /global/common/software/e3sm/anaconda_envs/load_latest_e3sm_unified_pm-cpu.sh
+set -u
 
 ARGS=(--ens "${ENS}" --run-type "${RUN_TYPE}" --num-workers "${NUM_WORKERS}")
 if [[ "${RUN_TYPE}" == "model_vs_model" ]]; then
