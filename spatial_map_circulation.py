@@ -17,6 +17,11 @@ Fields
                         convention). E3SM writes TAUX/TAUY with the opposite
                         sign; the sign is checked and flipped automatically
                         (see orient_stress()).
+  wind850,  : shading = speed of the climatological vector wind on the
+  wind200     pressure level; vectors = (u, v). Interpolated in log-pressure
+              from hybrid levels per member; NaN where the level is below
+              ground (e.g. 850 hPa over Tibet/Antarctica). 200 hPa shows the
+              subtropical/upper-level jets.
   omega500  : 500 hPa vertical pressure velocity, hPa/day (negative = ascent),
               interpolated in log-pressure from hybrid levels using
               hyam/hybm/P0/PS, per member.
@@ -36,7 +41,8 @@ auto-detected; ERA5 panels are left blank if not found).
 
 Outputs (default plots/circulation/)
 ------------------------------------
-  {field}_{SEASON}_ensmean_maps_1985_2014.png    (3 fields x seasons)
+  {field}_{SEASON}_ensmean_maps_1985_2014.png
+      field = sfc_wind, sfc_stress, wind850, wind200, omega500
   zonalmean_circulation_{SEASON}_1985_2014.png
 
 Map layout:
@@ -147,7 +153,12 @@ OUT_DIR = Path("plots/circulation")
 CACHE_DIR = Path(os.environ.get("SCRATCH", ".")) / "xle_circulation_cache"
 
 # Variables written to the per-member cache.
-DERIVED_VARS = ["u10", "ubot", "vbot", "taux", "tauy", "taumag", "omega500"]
+# Upper/lower-tropospheric wind levels (hPa). 850 = low-level flow
+# (trades, monsoons, low-level jets); 200 = subtropical/upper-level jets.
+WIND_LEVELS = [850, 200]
+
+DERIVED_VARS = (["u10", "ubot", "vbot", "taux", "tauy", "taumag", "omega500"]
+                + [f"{c}{lev}" for lev in WIND_LEVELS for c in ("u", "v", "spd")])
 
 # Map figure definitions.
 MAP_FIGS = {
@@ -174,6 +185,18 @@ MAP_FIGS = {
         symmetric=False,
         annotate_mean=True,
     ),
+    **{
+        f"wind{lev}": dict(
+            title=(f"{lev} hPa wind  (shading: speed of climatological wind; vectors: wind)"),
+            shade=f"spd{lev}",
+            vec=(f"u{lev}", f"v{lev}"),
+            units="m s$^{-1}$",
+            cmap="viridis",
+            symmetric=False,
+            annotate_mean=True,
+        )
+        for lev in WIND_LEVELS
+    },
     "omega500": dict(
         title=r"500 hPa $\omega$  (negative = ascent)",
         shade="omega500",
@@ -372,11 +395,25 @@ def derive_member_fields(path: str) -> dict:
         p_mid = hyam[:, None, None] * p0 + hybm[:, None, None] * ps[None, :, :]
         omega500 = interp_to_pressure(omega, p_mid, P_TARGET) * PA_S_TO_HPA_DAY
 
+        # Winds on pressure levels (NaN where the level is below ground).
+        u3d = _squeeze_time(ds["U"]).values.astype(np.float64)
+        v3d = _squeeze_time(ds["V"]).values.astype(np.float64)
+        plev_winds = {}
+        for lev in WIND_LEVELS:
+            u_p = interp_to_pressure(u3d, p_mid, lev * 100.0)
+            v_p = interp_to_pressure(v3d, p_mid, lev * 100.0)
+            plev_winds[f"u{lev}"] = u_p
+            plev_winds[f"v{lev}"] = v_p
+            # Speed of this member's climatological vector wind (directly
+            # comparable to ERA5, which only provides climatological ua/va).
+            plev_winds[f"spd{lev}"] = np.hypot(u_p, v_p)
+
         lat = ds["lat"].values
         lon = ds["lon"].values
 
     out = dict(
         u10=u10, ubot=ubot, vbot=vbot, taux=taux, tauy=tauy, omega500=omega500,
+        **plev_winds,
     )
     out = {k: np.asarray(v, dtype=np.float32) for k, v in out.items()}
     out["lat"] = lat
@@ -424,8 +461,7 @@ def load_ensemble_season(ens: str, season: str, max_members: int | None,
         if r["u10"].shape != (lat.size, lon.size):
             raise RuntimeError(f"Grid mismatch for {m}")
 
-    data = {v: np.stack([r[v] for r in results]) for v in
-            ["u10", "ubot", "vbot", "taux", "tauy", "omega500"]}
+    data = {v: np.stack([r[v] for r in results]) for v in DERIVED_VARS if v != "taumag"}
 
     # Orient stress once per ensemble, using the ensemble-mean fields.
     if stress_sign(data["taux"].mean(0), data["ubot"].mean(0), DISPLAY_NAMES[ens]) < 0:
@@ -545,7 +581,14 @@ def load_era5(season: str, lat: np.ndarray, lon: np.ndarray, obs_dir: Path) -> d
                 om = om * PA_S_TO_HPA_DAY
         out["omega500"] = om
 
-    missing = [k for k in ["ubot", "taux", "omega500"] if out.get(k) is None]
+        for lev in WIND_LEVELS:
+            u_p, _ = get("ua", plev=lev * 100.0)
+            v_p, _ = get("va", plev=lev * 100.0)
+            out[f"u{lev}"], out[f"v{lev}"] = u_p, v_p
+            out[f"spd{lev}"] = np.hypot(u_p, v_p) if (u_p is not None and v_p is not None) else None
+
+    missing = [k for k in ["ubot", "taux", "omega500"] + [f"u{l}" for l in WIND_LEVELS]
+               if out.get(k) is None]
     if missing:
         print(f"  ERA5: missing {missing}; those ERA5 panels will be blank")
     return out
@@ -793,13 +836,15 @@ def plot_map_figure(fig_key, season, ens_data, era5, sig, lat, lon, out_file, dp
 
 
 def plot_zonal_figure(season, ens_data, era5, lat, out_file, dpi):
-    """2x3: zonal means (top) and differences from Default with 95% CI (bottom)."""
+    """2x4: zonal means (top) and differences from Default with 95% CI (bottom)."""
     panels = [
         ("ubot", "Lowest-level zonal wind", "m s$^{-1}$", "ubot"),
         ("taux", r"Zonal surface stress $\tau_x$", "N m$^{-2}$", "taux"),
         ("omega500", r"500 hPa $\omega$ (axis inverted: ascent up)", "hPa day$^{-1}$", "omega500"),
+        ("u200", "200 hPa zonal wind", "m s$^{-1}$", "u200"),
     ]
-    fig, axes = plt.subplots(2, 3, figsize=(16, 8.5), sharex=True, layout="constrained")
+    fig, axes = plt.subplots(2, len(panels), figsize=(5.3 * len(panels), 8.5),
+                             sharex=True, layout="constrained")
 
     for j, (var, title, units, obs_key) in enumerate(panels):
         ax, axd = axes[0, j], axes[1, j]
