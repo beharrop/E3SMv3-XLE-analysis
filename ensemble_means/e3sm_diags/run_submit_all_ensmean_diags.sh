@@ -11,7 +11,7 @@
 #   DRY_RUN=1 bash run_submit_all_ensmean_diags.sh  # print sbatch commands
 #
 # Optional overrides passed through to every job:
-#   SETS="lat_lon lat_lon_vector"  SEASONS="ANN JJA"  NUM_WORKERS=32
+#   SETS="lat_lon zonal_mean_2d"  SEASONS="ANN JJA"  NUM_WORKERS=32
 # Optional Slurm overrides (default: values in run_ensmean_diags.slurm):
 #   QOS=debug  TIME=00:30:00
 #

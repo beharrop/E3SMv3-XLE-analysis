@@ -67,9 +67,10 @@ SHORT_NAMES = {
 # sets (enso_diags, qbo, area_mean_time_series, diurnal_cycle, tc_analysis)
 # are intentionally excluded: ensemble averaging destroys the internal
 # variability those sets are meant to diagnose.
+# Sets are checked against the installed E3SM Diags default cfgs at run time
+# (see filter_installed_sets); unsupported ones are skipped with a warning.
 DEFAULT_SETS = [
     "lat_lon",
-    "lat_lon_vector",
     "zonal_mean_xy",
     "zonal_mean_2d",
     "zonal_mean_2d_stratosphere",
@@ -172,6 +173,25 @@ def check_inputs(path: str, case: str, seasons, sets, strict: bool = True):
     return kept
 
 
+def filter_installed_sets(sets, run_type):
+    """
+    Drop sets whose default cfg (<set>_<run_type>.cfg) is not installed in
+    this E3SM Diags version, instead of letting run_diags abort.
+    """
+    try:
+        from e3sm_diags.e3sm_diags_driver import get_default_diags_path
+    except ImportError:
+        return list(sets)
+    kept = []
+    for s in sets:
+        try:
+            get_default_diags_path(s, run_type, False)
+            kept.append(s)
+        except Exception as exc:
+            print(f"WARNING: skipping set '{s}' for {run_type}: {exc}")
+    return kept
+
+
 # ── Main ─────────────────────────────────────────────────────────────────────
 
 def main():
@@ -220,6 +240,11 @@ def main():
     # Import here so --dry-run / --help work without e3sm_diags installed.
     from e3sm_diags.parameter.core_parameter import CoreParameter
     from e3sm_diags.run import runner
+
+    sets = filter_installed_sets(sets, args.run_type)
+    if not sets:
+        sys.exit("ERROR: none of the requested sets are supported by this E3SM Diags.")
+    print(f"Running sets: {sets}", flush=True)
 
     param = CoreParameter()
     param.run_type = args.run_type
