@@ -8,8 +8,12 @@
 #SBATCH -o allECS_modis.%j.out
 #SBATCH -e allECS_modis.%j.err
 
+# Submit from the directory containing the run_*_modis_cosp_only.py scripts
+# (e.g. the staged analysis_codes/<timestamp>/ directory).
+RUNNER_DIR="${SLURM_SUBMIT_DIR:-$(pwd)}"
+
 source /global/common/software/e3sm/anaconda_envs/load_latest_e3sm_unified_pm-cpu.sh
 
-python /global/cfs/cdirs/e3smdata/simulations/v3.XLE/ensemble_averages/diags_cfg/run_historicalECS_modis_cosp_only.py
-#python /global/cfs/cdirs/e3smdata/simulations/v3.XLE/ensemble_averages/diags_cfg/run_lowECS_modis_cosp_only.py
-#python /global/cfs/cdirs/e3smdata/simulations/v3.XLE/ensemble_averages/diags_cfg/run_highECS_modis_cosp_only.py
+python "${RUNNER_DIR}/run_historical_modis_cosp_only.py"
+#python "${RUNNER_DIR}/run_lowECS_modis_cosp_only.py"
+#python "${RUNNER_DIR}/run_highECS_modis_cosp_only.py"

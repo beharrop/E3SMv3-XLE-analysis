@@ -182,19 +182,39 @@ Typical interactive usage
   cd ${DEST_DIR}
   source /global/common/software/e3sm/anaconda_envs/load_latest_e3sm_unified_pm-cpu.sh
 
-Then run one of the Python runner scripts, for example:
+Full ensemble-mean diagnostics (recommended)
+-------------------------------------------
+
+Submit all jobs (3x model_vs_obs + lowECS/highECS vs Default):
+
+  bash run_submit_all_ensmean_diags.sh
+  DRY_RUN=1 bash run_submit_all_ensmean_diags.sh   # preview only
+
+Restrict sets/seasons for every job, e.g. a quick test:
+
+  SETS="lat_lon" SEASONS="ANN" bash run_submit_all_ensmean_diags.sh
+
+Single job:
+
+  sbatch --export=ALL,ENS=lowECS,RUN_TYPE=model_vs_obs run_ensmean_diags.slurm
+
+Interactive / check configuration:
+
+  python run_ensmean_diags.py --ens lowECS --run-type model_vs_model --dry-run
+  python run_ensmean_diags.py --help
+
+Logs go to ./logs/.
+
+MODIS COSP histogram only (original scripts)
+--------------------------------------------
 
   python run_highECS_modis_cosp_only.py
   python run_lowECS_modis_cosp_only.py
   python run_historical_modis_cosp_only.py
 
-If a shell or SLURM submit script is present, you may instead use:
-
-  bash run_allECS_modis_cosp_only.sh
-
 or:
 
-  sbatch <script>.slurm
+  sbatch run_allECS_modis_cosp_only.sh
 
 Expected input data locations
 -----------------------------
@@ -210,7 +230,8 @@ Expected output web root
 
 Results are expected under:
 
-  /global/cfs/cdirs/e3sm/www/v3.XLE/ensemble_averages/
+  /global/cfs/cdirs/e3sm/www/v3.XLE/ensemble_averages/<case>/model_vs_obs/
+  /global/cfs/cdirs/e3sm/www/v3.XLE/ensemble_averages/<case>/model_vs_v3.LR.historical_ensmean/
 
 Browser URL:
 
@@ -268,5 +289,6 @@ echo
 echo "Example usage:"
 echo "  cd ${DEST_DIR}"
 echo "  source /global/common/software/e3sm/anaconda_envs/load_latest_e3sm_unified_pm-cpu.sh"
-echo "  python run_highECS_modis_cosp_only.py"
+echo "  DRY_RUN=1 bash run_submit_all_ensmean_diags.sh"
+echo "  bash run_submit_all_ensmean_diags.sh"
 echo
