@@ -111,7 +111,11 @@ ENS_COLORS = {
 }
 
 SEASONS = ["ANN", "DJF", "JJA"]
-PERIOD_LABEL = "1985_2014"
+
+# Climatology period (must match the years in the zppy climo filenames).
+START_YEAR = 1985
+END_YEAR = 2014
+PERIOD_LABEL = f"{START_YEAR}_{END_YEAR}"
 
 P_TARGET = 50000.0          # Pa
 PA_S_TO_HPA_DAY = 864.0     # Pa/s -> hPa/day
@@ -295,7 +299,16 @@ def find_members(prefix: str) -> list[Path]:
 
 
 def find_climo_file(member_dir: Path, season: str) -> Path | None:
-    pattern = str(member_dir / CLIMO_SUBDIR / f"{member_dir.name}_{season}_*_climo.nc")
+    """
+    Find the member's climo file for `season` covering START_YEAR-END_YEAR.
+
+    zppy encodes the first/last month in the name, which depends on season
+    (e.g. ANN 198501_201412, JJA 198506_201408, DJF 198501_201412), so only
+    the years are matched. Some members also carry other periods
+    (e.g. 199501_202412); those are ignored.
+    """
+    pattern = str(member_dir / CLIMO_SUBDIR /
+                  f"{member_dir.name}_{season}_{START_YEAR}[0-9][0-9]_{END_YEAR}[0-9][0-9]_climo.nc")
     files = sorted(glob.glob(pattern))
     if not files:
         return None
