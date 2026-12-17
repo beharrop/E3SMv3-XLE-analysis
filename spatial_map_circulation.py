@@ -129,6 +129,12 @@ OMEGA_ASCENT_CONTOUR = -25.0
 QUIVER_STRIDE = 8           # grid points between vectors (1 deg grid)
 STIPPLE_STRIDE = 3          # grid points between stipple dots
 
+# Map-figure geometry (inches). Row height is derived from the panel width.
+FIG_WIDTH = 16.0
+CBAR_WIDTH = 1.3            # space reserved for the per-row colorbars
+ROW_EXTRA = 0.35            # per-row allowance for panel titles
+SUPTITLE_HEIGHT = 0.6
+
 OUT_DIR = Path("plots/circulation")
 CACHE_DIR = Path(os.environ.get("SCRATCH", ".")) / "xle_circulation_cache"
 
@@ -544,7 +550,7 @@ def _setup_ax(ax, title: str):
     ax.set_global()
     ax.coastlines(linewidth=0.6)
     ax.gridlines(linewidth=0.3, color="gray", alpha=0.5)
-    ax.set_title(title, fontsize=12)
+    ax.set_title(title, fontsize=11, pad=3)
 
 
 def _pcolor(ax, lat, lon, data, cmap, norm):
@@ -570,7 +576,8 @@ def _stipple(ax, lat, lon, sig, stride=STIPPLE_STRIDE):
 
 
 def _annot(ax, text):
-    ax.text(0.98, 1.02, text, transform=ax.transAxes, ha="right", va="bottom",
+    # Lower-right corner of the axes lies outside the Robinson ellipse.
+    ax.text(1.0, 0.0, text, transform=ax.transAxes, ha="right", va="bottom",
             fontsize=9, bbox=dict(facecolor="white", edgecolor="none",
                                   alpha=0.8, boxstyle="round,pad=0.2"))
 
@@ -602,7 +609,8 @@ def _add_quiver(ax, lat, lon, uv, scale, ref):
     if uv is None or uv[0] is None or uv[1] is None:
         return
     q = _quiver(ax, lat, lon, uv[0], uv[1], scale)
-    ax.quiverkey(q, 0.08, -0.06, ref, f"{ref:g}", labelpos="E",
+    # Lower-left corner of the axes lies outside the Robinson ellipse.
+    ax.quiverkey(q, 0.03, 0.04, ref, f"{ref:g}", labelpos="E",
                  coordinates="axes", fontproperties={"size": 8})
 
 
@@ -661,7 +669,13 @@ def plot_map_figure(fig_key, season, ens_data, era5, sig, lat, lon, out_file, dp
 
     # ── Figure ──
     nrows = 3 if have_obs else 2
-    fig = plt.figure(figsize=(19, 4.3 * nrows + 0.8), layout="constrained")
+    # Robinson maps are ~2:1, so size rows from the panel width to avoid
+    # constrained_layout padding the leftover height with white space.
+    panel_w = (FIG_WIDTH - CBAR_WIDTH) / 3.0
+    row_h = panel_w / 2.0 + ROW_EXTRA
+    fig = plt.figure(figsize=(FIG_WIDTH, row_h * nrows + SUPTITLE_HEIGHT),
+                     layout="constrained")
+    fig.get_layout_engine().set(w_pad=0.02, h_pad=0.02, wspace=0.0, hspace=0.0)
     gs = fig.add_gridspec(nrows, 6)
     row_axes = []
 
@@ -724,8 +738,8 @@ def plot_map_figure(fig_key, season, ens_data, era5, sig, lat, lon, out_file, dp
     def cbar(im, axs, label, extend):
         if im is None:
             return
-        cb = fig.colorbar(im, ax=axs, orientation="vertical", shrink=0.85,
-                          aspect=18, pad=0.01, extend=extend)
+        cb = fig.colorbar(im, ax=axs, orientation="vertical", shrink=0.9,
+                          aspect=12, pad=0.005, fraction=0.03, extend=extend)
         cb.set_label(label)
 
     units = spec["units"]
