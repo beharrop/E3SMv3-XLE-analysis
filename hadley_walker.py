@@ -11,12 +11,12 @@ Hadley circulation
     where [v] is the zonal-mean meridional wind on pressure levels.
     Below-ground points carry no mass flux (treated as zero in the zonal
     mean). Units: 1e10 kg/s.
-    Metrics, per member (from psi at 500 hPa, TropD-style):
-        - northern-cell strength  : max psi   (lat 40S-40N, 850-300 hPa)
-        - southern-cell strength  : max -psi  (same region)
-        - NH edge : first zero crossing of psi500 poleward of its NH maximum
-        - SH edge : first zero crossing of psi500 poleward of its SH minimum
-        - ITCZ    : zero crossing of psi500 between the two cell centres
+    Metrics, per member (from psi at 500 hPa, TropD-style; see hadley_metrics):
+        - ITCZ    : psi500 zero crossing (- to +, going north) within 25S-25N
+        - NH edge : first psi500 zero crossing poleward of the northern-cell max
+        - SH edge : first psi500 zero crossing poleward of the southern-cell min
+        - northern-cell strength : max psi   (850-300 hPa, ITCZ to NH edge)
+        - southern-cell strength : max -psi  (850-300 hPa, SH edge to ITCZ)
 
 Walker circulation
     Equatorial (5S-5N, cos-weighted) longitude-pressure section of omega
@@ -195,43 +195,81 @@ def box_mean(field2d: np.ndarray, lat: np.ndarray, lon: np.ndarray, box) -> floa
     return float(np.sum(sub[ok] * w[ok]) / np.sum(w[ok])) if ok.any() else np.nan
 
 
-def _crossing(y: np.ndarray, x: np.ndarray, i0: int, step: int) -> float:
-    """Scan from index i0 in direction `step` to the first sign change of y."""
-    i = i0
-    while 0 <= i + step < y.size:
-        a, b = y[i], y[i + step]
-        if np.isfinite(a) and np.isfinite(b) and a * b <= 0 and a != b:
-            return float(x[i] + (x[i + step] - x[i]) * a / (a - b))
-        i += step
-    return np.nan
+def _sign_changes(y: np.ndarray, i0: int, i1: int, up: bool) -> list[int]:
+    """Indices i in [i0, i1) with y[i] < 0 <= y[i+1] (up) or y[i] > 0 >= y[i+1]."""
+    out = []
+    for i in range(max(i0, 0), min(i1, y.size - 1)):
+        a, b = y[i], y[i + 1]
+        if not (np.isfinite(a) and np.isfinite(b)):
+            continue
+        if (up and a < 0 <= b) or (not up and a > 0 >= b):
+            out.append(i)
+    return out
+
+
+def _interp_zero(y, x, i) -> float:
+    a, b = y[i], y[i + 1]
+    return float(x[i] + (x[i + 1] - x[i]) * a / (a - b)) if a != b else float(x[i])
 
 
 def hadley_metrics(psi: np.ndarray, lat: np.ndarray, plev_hpa: np.ndarray) -> dict:
-    """Hadley-cell metrics from psi(p, lat) in PSI_UNIT."""
+    """
+    Hadley-cell metrics from psi(p, lat) in PSI_UNIT (northern cell positive,
+    southern cell negative).
+
+    1. ITCZ: within 25S-25N, the zero crossing of psi500 from negative (south,
+       southern cell) to positive (north, northern cell). If several, the one
+       with the largest psi500 range within +/-15 deg is used. Anchoring on
+       this crossing keeps the Ferrel cells (which have the opposite sign to
+       the adjacent Hadley cell) out of every other metric; previously the
+       SH Ferrel cell could be mistaken for the northern cell in JJA.
+    2. NH edge: first positive-to-negative crossing of psi500 poleward of the
+       psi500 maximum between the ITCZ and 50N. SH edge analogously.
+    3. Cell strengths: max psi (northern) / -min psi (southern) over
+       850-300 hPa between the ITCZ and the respective edge.
+    """
+    if lat[0] > lat[-1]:
+        lat = lat[::-1]
+        psi = psi[:, ::-1]
     k500 = int(np.argmin(np.abs(plev_hpa - 500)))
     p5 = psi[k500]
-
-    trop = (lat >= -40) & (lat <= 40)
-    pmask = (plev_hpa >= 300) & (plev_hpa <= 850)
-    region = psi[np.ix_(pmask, trop)]
-    out = {
-        "N_cell_strength": float(np.nanmax(region)),
-        "S_cell_strength": float(-np.nanmin(region)),
-    }
+    nan = dict(N_cell_strength=np.nan, S_cell_strength=np.nan,
+               NH_edge=np.nan, SH_edge=np.nan, ITCZ_lat=np.nan)
 
     idx = np.arange(lat.size)
-    nh = idx[(lat >= 0) & (lat <= 60)]
-    sh = idx[(lat <= 0) & (lat >= -60)]
-    i_nmax = nh[np.nanargmax(p5[nh])]
-    i_smin = sh[np.nanargmin(p5[sh])]
-    out["NH_edge"] = _crossing(p5, lat, i_nmax, +1 if lat[1] > lat[0] else -1)
-    out["SH_edge"] = _crossing(p5, lat, i_smin, -1 if lat[1] > lat[0] else +1)
+    band = idx[(lat >= -25) & (lat <= 25)]
+    cands = _sign_changes(p5, band[0], band[-1] + 1, up=True)
+    if not cands:
+        return nan
 
-    ti = idx[trop]
-    i_max = ti[np.nanargmax(p5[ti])]
-    i_min = ti[np.nanargmin(p5[ti])]
-    lo, hi = sorted((i_max, i_min))
-    out["ITCZ_lat"] = _crossing(p5[lo:hi + 1], lat[lo:hi + 1], 0, +1)
+    def amplitude(i):
+        w = (lat >= lat[i] - 15) & (lat <= lat[i] + 15)
+        return np.nanmax(p5[w]) - np.nanmin(p5[w])
+
+    i_itcz = max(cands, key=amplitude)
+    itcz = _interp_zero(p5, lat, i_itcz)
+    out = dict(nan, ITCZ_lat=itcz)
+
+    # Northern cell / edge
+    north = idx[(lat > itcz) & (lat <= 50)]
+    i_nmax = north[np.nanargmax(p5[north])]
+    down = _sign_changes(p5, i_nmax, lat.size - 1, up=False)
+    out["NH_edge"] = _interp_zero(p5, lat, down[0]) if down else np.nan
+
+    # Southern cell / edge: going north, psi500 changes from >0 (SH Ferrel)
+    # to <0 (southern Hadley cell); take the crossing nearest the cell min.
+    south = idx[(lat < itcz) & (lat >= -50)]
+    i_smin = south[np.nanargmin(p5[south])]
+    downs = _sign_changes(p5, 0, i_smin, up=False)
+    out["SH_edge"] = _interp_zero(p5, lat, downs[-1]) if downs else np.nan
+
+    pmask = (plev_hpa >= 300) & (plev_hpa <= 850)
+    n_hi = out["NH_edge"] if np.isfinite(out["NH_edge"]) else 50.0
+    s_lo = out["SH_edge"] if np.isfinite(out["SH_edge"]) else -50.0
+    nmask = (lat >= itcz) & (lat <= n_hi)
+    smask = (lat >= s_lo) & (lat <= itcz)
+    out["N_cell_strength"] = float(np.nanmax(psi[np.ix_(pmask, nmask)]))
+    out["S_cell_strength"] = float(-np.nanmin(psi[np.ix_(pmask, smask)]))
     return out
 
 
